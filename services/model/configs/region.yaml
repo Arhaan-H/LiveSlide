@@ -1,7 +1,7 @@
 # Provisional software fixture only. Do not use these synthetic coordinates or dates for research.
-region_name: AS-DEMO-SYNTHETIC
+region_name: ASSAM-STATE-DEMO-SYNTHETIC
 state_code: AS
-bbox: [91.6, 26.0, 91.9, 26.3]
+bbox: [89.6, 24.0, 96.0, 28.3]
 start_date: "2024-01-01"
 end_date: "2025-12-31"
 final_season_start: "2025-06-01"

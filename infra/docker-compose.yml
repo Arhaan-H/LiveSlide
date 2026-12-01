@@ -48,8 +48,29 @@ services:
       API_INTERNAL_URL: http://api:8000/api/v1
       NEXT_PUBLIC_API_BASE: /api/v1
       MAP_STYLE_URL: ${MAP_STYLE_URL:-}
+      MODEL_RESULTS_DIR: /app/model-results
+    volumes:
+      - ../services/model/results:/app/model-results:ro
     ports: ["3000:3000"]
     depends_on: [api]
+  ml-demo:
+    profiles: ["ml-demo"]
+    build:
+      context: ..
+      dockerfile: services/model/Dockerfile
+    env_file: ../.env
+    environment:
+      API_URL: http://api:8000/api/v1
+      DISPATCH_MODE: mock
+      PYTHONPATH: /workspace/services/model/src
+    volumes:
+      - ../services/model/results/synthetic_data:/workspace/data
+      - ../services/model/results:/workspace/services/model/results
+      - ../services/model/src:/workspace/services/model/src:ro
+      - ../services/model/configs:/workspace/services/model/configs:ro
+    command: ["python", "-m", "liveslide_model", "demo-synthetic", "--config", "configs/region.yaml", "--publish-demo"]
+    depends_on:
+      api: {condition: service_healthy}
   labelstudio:
     image: heartexlabs/label-studio:1.16.0
     ports: ["8080:8080"]

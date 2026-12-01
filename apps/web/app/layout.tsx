@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import "./styles.css";
 import "./roles.css";
 import "./location.css";
+import "./demo.css";
+import "./visualization.css";
 
 export const metadata: Metadata = { title: "Liveslide | Officer Desk", description: "Landslide risk monitoring and review" };
 

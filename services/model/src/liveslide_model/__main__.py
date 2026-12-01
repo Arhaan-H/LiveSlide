@@ -35,15 +35,85 @@ def _synthetic_rows(config):
 
 def main():
     parser = argparse.ArgumentParser(prog="liveslide_model")
-    parser.add_argument("command", choices=["features", "baselines", "train", "evaluate", "publish", "ingest"])
+    parser.add_argument("command", choices=["features", "prepare-spark-inputs", "spark-features", "demo-synthetic", "baselines", "train", "evaluate", "publish", "ingest-forest", "ingest"])
     parser.add_argument("--config", default="configs/region.yaml")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--live", action="store_true", help="send real scores to the Liveslide API")
+    parser.add_argument("--spark-input", default="data/processed/spark_inputs")
+    parser.add_argument("--spark-output", default="data/processed/features.parquet")
+    parser.add_argument("--quake-min-magnitude", type=float)
+    parser.add_argument("--quake-radius-km", type=float)
+    parser.add_argument("--forest-treecover-threshold", type=int, default=30)
+    parser.add_argument("--demo-days", type=int, default=365)
+    parser.add_argument("--publish-demo", action="store_true",
+                        help="publish synthetic=true scores to a local mock API")
     args = parser.parse_args()
     config = load_config(args.config)
-    if args.command == "features":
+    if args.command == "demo-synthetic":
+        if not config.get("synthetic", False):
+            raise SystemExit("demo-synthetic only runs with a synthetic region config")
+        from .synthetic_demo import run_demo
+        report = run_demo(config, Path(__file__).resolve().parents[4],
+                          days=args.demo_days, publish_to_local_api=args.publish_demo)
+        print(json.dumps(report, indent=2))
+    elif args.command == "prepare-spark-inputs":
+        if config.get("synthetic", True) or not config.get("real_data_enabled", False):
+            raise SystemExit("Input preparation requires a confirmed real region configuration")
+        if args.quake_min_magnitude is None or args.quake_radius_km is None:
+            raise SystemExit("Set --quake-min-magnitude and --quake-radius-km after checking catalog completeness")
+        from .features.prepare_spark_inputs import prepare_tables
+        result = prepare_tables(
+            Path(__file__).resolve().parents[4],
+            min_magnitude=args.quake_min_magnitude,
+            quake_radius_km=args.quake_radius_km,
+            label_buffer_m=float(config["label_buffer_m"]),
+            cell_km=float(config["grid_size_km"]),
+            label_window_days=int(config["label_window_days"]),
+        )
+        print(json.dumps(result, indent=2))
+    elif args.command == "spark-features":
+        if config.get("synthetic", True) or not config.get("real_data_enabled", False):
+            raise SystemExit("Spark feature creation requires a confirmed real region configuration")
+        from .features.spark_pipeline import build_spark_features
+        try:
+            from pyspark.sql import SparkSession
+        except ImportError as exc:
+            raise SystemExit("Install Spark support with: pip install -e '.[spark]'") from exc
+        spark = SparkSession.builder.appName("liveslide-feature-pipeline").master("local[*]").getOrCreate()
+        try:
+            result = build_spark_features(
+                spark, args.spark_input, args.spark_output,
+                label_window_days=config["label_window_days"],
+                negative_ratio=config["negative_sampling_ratio"],
+                seed=config["random_seed"],
+                spatial_block_km=config["spatial_block_km"],
+            )
+            print(json.dumps(result, indent=2))
+        finally:
+            spark.stop()
+    elif args.command == "ingest-forest":
+        if config.get("synthetic", True) or not config.get("real_data_enabled", False):
+            raise SystemExit("Forest ingestion requires a confirmed real region configuration")
+        root = Path(__file__).resolve().parents[4]
+        processed = root / "data/processed"
+        if not (processed / "cells.parquet").is_file() or not (processed / "daily_rain.parquet").is_file():
+            raise SystemExit("Run the core ingestion command first to create cells and daily dates")
+        import pandas as pd
+        cells = pd.read_parquet(processed / "cells.parquet")
+        dates = pd.read_parquet(processed / "daily_rain.parquet")["ts"]
+        from .ingest.forest_change import ingest as ingest_forest
+        forest = ingest_forest(config, cells, dates, root / "data/raw/forest_change",
+                               treecover_threshold=args.forest_treecover_threshold)
+        forest.to_parquet(root / "data/raw/forest_daily.parquet", index=False)
+        print(json.dumps({"forest_daily_rows": len(forest),
+                          "output": str(root / "data/raw/forest_daily.parquet"),
+                          "version": "GFC-2024-v1.12"}, indent=2))
+    elif args.command == "features":
         if config.get("synthetic", False):
             raise SystemExit("Refusing to create research features with synthetic region configuration")
+        if not config.get("inventory_complete_for_bbox", False):
+            raise SystemExit("This legacy rainfall-only path assumes complete inventory coverage; "
+                             "use prepare-spark-inputs and spark-features with cell/date coverage")
         root = Path(__file__).resolve().parents[4]
         processed = root / "data/processed"
         daily = __import__("pandas").read_parquet(processed / "daily_rain.parquet")
@@ -86,15 +156,17 @@ def main():
             print_metrics_table(payload)
         elif args.command == "train":
             from .eval.report import DYNAMIC_FEATURES, STATIC_FEATURES
-            from .models.gbm import build_model, tune_model
+            from .models.gbm import build_model, prepare_categorical_pair, tune_model
             for version, features in (("v0", DYNAMIC_FEATURES),
                                       ("v1", DYNAMIC_FEATURES + STATIC_FEATURES)):
-                selected = [column for column in features if column in frame]
-                if version == "v1" and len(selected) == len(DYNAMIC_FEATURES):
+                selected = [column for column in features
+                            if column in frame and frame[column].notna().any()]
+                if version == "v1" and not any(column in selected for column in STATIC_FEATURES):
                     continue
                 labels = frame.label.astype(int)
                 model = build_model(version, config["random_seed"], int(labels.sum()), int((labels == 0).sum()))
-                model, tuning = tune_model(model, frame[selected], labels, frame["block_id"])
+                train_features, category_levels = prepare_categorical_pair(frame[selected])
+                model, tuning = tune_model(model, train_features, labels, frame["block_id"])
                 root_model = root / "services/model/results/models"
                 root_model.mkdir(parents=True, exist_ok=True)
                 import joblib
@@ -102,7 +174,8 @@ def main():
                 joblib.dump({"model": model, "version": version, "features": selected,
                              "config": config, "seed": config["random_seed"],
                              "data_hash": _sha256(root / "data/processed/features.parquet"),
-                             "git_commit": _git_commit(), "tuning": tuning},
+                             "git_commit": _git_commit(), "tuning": tuning,
+                             "categories": category_levels},
                             root_model / f"{version}.joblib")
                 print(f"Saved {version} to {root_model}")
         else:
@@ -129,7 +202,9 @@ def main():
             bundle = joblib.load(bundle_path)
             features = __import__("pandas").read_parquet(feature_path)
             latest = features.sort_values("ts").groupby("cell_id", as_index=False).tail(1)
-            risk = bundle["model"].predict_proba(latest[bundle["features"]])[:, 1]
+            from .models.gbm import apply_categories
+            latest_features = apply_categories(latest[bundle["features"]], bundle.get("categories", {}))
+            risk = bundle["model"].predict_proba(latest_features)[:, 1]
             rows = []
             for cell_id, timestamp, probability in zip(latest.cell_id, latest.ts, risk):
                 action = "IGNORE" if probability < .30 else "WATCH" if probability < .60 else "VERIFY" if probability < .80 else "WARN"
