@@ -1,4 +1,4 @@
-.PHONY: up down logs test lint seed migrate install-dev
+.PHONY: up down logs test lint seed migrate install-dev ml-demo
 
 up:
 	docker compose -f infra/docker-compose.yml up --build -d
@@ -11,6 +11,11 @@ logs:
 
 install-dev:
 	python3 -m pip install -e 'services/api[dev]' -e 'services/agents[dev]' -e 'services/model[dev]'
+
+ml-demo:
+	docker compose -f infra/docker-compose.yml up --build -d
+	docker compose -f infra/docker-compose.yml exec -T api python -m liveslide_api.cli seed
+	docker compose -f infra/docker-compose.yml --profile ml-demo run --build --rm ml-demo
 
 test:
 	PYTHONPATH=services/api/src:services/agents/src:services/model/src python3 -m pytest services/api/tests services/agents/tests services/model/tests

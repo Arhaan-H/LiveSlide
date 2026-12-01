@@ -1,0 +1,3 @@
+.syntheticNotice{display:flex;align-items:center;gap:12px;margin:0 0 16px;padding:12px 15px;border:1px solid #e8d29b;border-radius:9px;background:#fff8e8;color:#72571d;font-size:12px}
+.syntheticNotice b{flex:none;font-size:10px;letter-spacing:.8px}
+@media(max-width:600px){.syntheticNotice{align-items:flex-start;flex-direction:column;gap:5px}}

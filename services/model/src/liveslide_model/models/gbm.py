@@ -3,6 +3,36 @@ from __future__ import annotations
 import numpy as np
 
 
+def prepare_categorical_pair(train, test=None):
+    """Align categorical predictors between a training fold and its validation fold."""
+    train = train.copy()
+    test = test.copy() if test is not None else None
+    categories = {}
+    for name in train.columns:
+        if train[name].dtype == object or str(train[name].dtype).startswith("string"):
+            values = train[name].dropna().astype(str).unique().tolist()
+            levels = sorted(values)
+            categories[name] = levels
+            train[name] = train[name].astype("string").astype("category").cat.set_categories(levels)
+            if test is not None:
+                test[name] = test[name].astype("string").astype("category").cat.set_categories(levels)
+        elif str(train[name].dtype) == "category":
+            levels = train[name].cat.categories.tolist()
+            categories[name] = levels
+            if test is not None:
+                test[name] = test[name].astype("category").cat.set_categories(levels)
+    return (train, categories) if test is None else (train, test, categories)
+
+
+def apply_categories(frame, categories):
+    """Apply categories saved with a model bundle; unseen geology maps to missing."""
+    frame = frame.copy()
+    for name, levels in categories.items():
+        if name in frame:
+            frame[name] = frame[name].astype("string").astype("category").cat.set_categories(levels)
+    return frame
+
+
 def build_model(version: str, seed: int = 26001, positives: int | None = None,
                 negatives: int | None = None):
     """Create the configured LightGBM model; v0 and v1 select features in the caller."""

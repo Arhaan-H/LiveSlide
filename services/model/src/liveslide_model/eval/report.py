@@ -13,12 +13,34 @@ from .bootstrap import block_bootstrap
 from .cv import grouped_folds, temporal_holdout
 from .metrics import binary_metrics
 
-DYNAMIC_FEATURES = ["rain_1d", "rain_3d", "rain_7d", "rain_20d", "soil_moisture"]
-STATIC_FEATURES = ["elevation_m", "slope_deg", "curvature", "twi"]
+DYNAMIC_FEATURES = [
+    "rain_1d", "rain_3d", "rain_7d", "rain_20d", "soil_moisture",
+    "soil_moisture_mean_3d", "soil_moisture_mean_7d", "soil_moisture_mean_30d",
+    "earthquake_count_30d", "earthquake_max_magnitude_30d",
+    "nearest_earthquake_km_30d",
+    "forest_loss_pct_1y", "forest_loss_pct_5y", "vegetation_index",
+    "vegetation_change_1y", "erosion_index",
+]
+STATIC_FEATURES = [
+    "elevation_m", "slope_deg", "curvature", "twi", "lithology_class",
+    "distance_to_fault_km", "tectonic_setting", "distance_to_plate_boundary_km",
+    "relative_plate_velocity_mm_yr",
+    "historical_impact_proxy_2014_2022",
+]
 
 
 def _sha256(path: str | Path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    target = Path(path)
+    digest = hashlib.sha256()
+    files = sorted(target.rglob("*") if target.is_dir() else [target])
+    for file in files:
+        if file.is_file():
+            digest.update(file.relative_to(target).as_posix().encode() if target.is_dir()
+                          else file.name.encode())
+            with file.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _git_commit() -> str:
@@ -29,32 +51,41 @@ def _git_commit() -> str:
 
 
 def _train_predict(train, test, features, seed):
-    from ..models.gbm import build_model, tune_model
+    from ..models.gbm import build_model, prepare_categorical_pair, tune_model
 
     y = train["label"].astype(int)
     if y.nunique() < 2:
         return np.full(len(test), float(y.iloc[0]) if len(y) else 0.0), None
+    features = [name for name in features if train[name].notna().any()]
+    if not features:
+        return np.full(len(test), float(y.mean())), None
     model = build_model("v1" if any(name in STATIC_FEATURES for name in features) else "v0",
                         seed=seed, positives=int(y.sum()), negatives=int((y == 0).sum()))
-    model, _ = tune_model(model, train[features], y, train["block_id"])
-    return model.predict_proba(test[features])[:, 1], model
+    x_train, x_test, _ = prepare_categorical_pair(train[features], test[features])
+    model, _ = tune_model(model, x_train, y, train["block_id"])
+    return model.predict_proba(x_test)[:, 1], model
 
 
 def evaluate_table(frame: pd.DataFrame, config: dict, *, output_root: str | Path,
                    config_path: str | Path) -> dict:
-    required = {"label", "block_id", "ts", *DYNAMIC_FEATURES}
+    required = {"label", "block_id", "ts", "rain_1d"}
     missing = required - set(frame)
     if missing:
         raise ValueError(f"Feature table lacks columns: {', '.join(sorted(missing))}")
     if frame["label"].nunique() < 2:
         raise ValueError("Evaluation requires positive and negative labels")
-    frame = frame.dropna(subset=DYNAMIC_FEATURES + ["label", "block_id", "ts"]).copy()
+    dynamic_features = [name for name in DYNAMIC_FEATURES
+                        if name in frame and frame[name].notna().any()]
+    static_features = [name for name in STATIC_FEATURES
+                       if name in frame and frame[name].notna().any()]
+    if not dynamic_features:
+        raise ValueError("Feature table must contain at least one dynamic predictor")
+    frame = frame.dropna(subset=["rain_1d", "label", "block_id", "ts"]).copy()
     seed = int(config["random_seed"])
     records = []
-    for version, features in (("v0", DYNAMIC_FEATURES),
-                              ("v1", DYNAMIC_FEATURES + STATIC_FEATURES)):
-        features = [name for name in features if name in frame]
-        if version == "v1" and len(features) == len(DYNAMIC_FEATURES):
+    for version, features in (("v0", dynamic_features),
+                              ("v1", dynamic_features + static_features)):
+        if version == "v1" and not static_features:
             continue
         oof = np.full(len(frame), np.nan)
         for train_idx, test_idx in grouped_folds(frame["block_id"], n_splits=5):

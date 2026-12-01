@@ -36,12 +36,19 @@ def seed():
                 session.flush()
             user_rows[email] = user
         if session.query(Cell).first():
+            min_lon, min_lat, max_lon, max_lat = 89.6, 24.0, 96.0, 28.3
+            width, height = (max_lon - min_lon) / 30, (max_lat - min_lat) / 30
+            for cell in session.query(Cell).filter_by(state="AS").all():
+                cell.min_lon = min_lon + cell.col * width
+                cell.min_lat = min_lat + cell.row * height
+                cell.max_lon = min_lon + (cell.col + 1) * width
+                cell.max_lat = min_lat + (cell.row + 1) * height
             session.commit()
-            print("Seed data already exists; no rows added.")
+            print("Updated existing synthetic Assam grid to statewide bounds; other records preserved.")
             return
 
         rng = random.Random(26001)
-        min_lon, min_lat, max_lon, max_lat = 91.6, 26.0, 91.9, 26.3
+        min_lon, min_lat, max_lon, max_lat = 89.6, 24.0, 96.0, 28.3
         width, height = (max_lon - min_lon) / 30, (max_lat - min_lat) / 30
         cells, scores = [], []
         now = datetime.now(timezone.utc)
